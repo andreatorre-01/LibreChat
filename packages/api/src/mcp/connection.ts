@@ -7,6 +7,7 @@ import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { fetch as undiciFetch, Agent, Response as UndiciResponse } from 'undici';
 import {
   Client,
+  SdkHttpError,
   withInputRequired,
   isInputRequiredResult,
   SSEClientTransport,
@@ -1504,7 +1505,12 @@ export class MCPConnection extends EventEmitter {
   }
 
   private cleanError<T>(error: T): T {
-    return this.redact ? (this.redact(error) as T) : error;
+    if (!this.redact) return error;
+    // The SDK repeats the HTTP body in data.text, which the JSON logger includes.
+    if (error instanceof SdkHttpError && typeof error.data.text === 'string') {
+      error.data.text = this.redact(error.data.text);
+    }
+    return this.redact(error) as T;
   }
 
   /** Helper to generate consistent log prefixes */
@@ -3016,13 +3022,15 @@ export class MCPConnection extends EventEmitter {
         return;
       }
 
+      const code =
+        typeof errorCode === 'string' && this.redact ? this.redact(errorCode) : errorCode;
       /**
        * Without a session there is nothing to build anew: a failed request fails alone, and the
        * other calls on this connection must not be cut off for it. While the server is asked for
        * its revision, `connect` itself decides what a refusal means.
        */
       if (this.revision !== 'old' && transport instanceof StreamableHTTPClientTransport) {
-        logger.debug(`${this.getLogPrefix()} Request failed`, { code: errorCode, isTransient });
+        logger.debug(`${this.getLogPrefix()} Request failed`, { code, isTransient });
         return;
       }
 
@@ -3047,7 +3055,7 @@ export class MCPConnection extends EventEmitter {
           `${this.getLogPrefix()} SSE stream could not be opened; keeping the session. Requests ` +
             `are unaffected, but server-initiated messages are not delivered. A gateway in front ` +
             `of the server should pass the stream through or answer 405.`,
-          { code: errorCode, isTransient },
+          { code, isTransient },
         );
         return;
       }
@@ -3063,7 +3071,7 @@ export class MCPConnection extends EventEmitter {
        * - stack: Full stack trace
        */
       const errorContext: Record<string, unknown> = {
-        code: errorCode,
+        code,
         isTransient,
       };
 
