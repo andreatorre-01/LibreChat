@@ -1,6 +1,13 @@
 import React, { useRef, useState, useEffect } from 'react';
 import { ResourceType } from 'librechat-data-provider';
-import { Button, Spinner, TrashIcon, OGDialog, OGDialogTemplate } from '@librechat/client';
+import {
+  Button,
+  Spinner,
+  TrashIcon,
+  TooltipAnchor,
+  OGDialog,
+  OGDialogTemplate,
+} from '@librechat/client';
 import type { MCPServerDefinition } from '~/hooks';
 import { CardContext } from '~/components/Workspace/Page/Section';
 import { GenericGrantAccessDialog } from '~/components/Sharing';
@@ -15,6 +22,7 @@ interface MCPServerDialogProps {
   onOpenChange: (open: boolean) => void;
   children?: React.ReactNode;
   triggerRef?: React.MutableRefObject<HTMLDivElement | HTMLButtonElement | null>;
+  onDelete?: () => void;
   server?: MCPServerDefinition | null;
 }
 
@@ -22,6 +30,7 @@ export default function MCPServerDialog({
   open,
   onOpenChange,
   children,
+  onDelete,
   triggerRef,
   server,
 }: MCPServerDialogProps) {
@@ -45,6 +54,8 @@ export default function MCPServerDialog({
       }
     },
     onClose: () => {
+      setShowDeleteConfirm(false);
+      onDelete?.();
       onOpenChange(false);
       setTimeout(() => {
         triggerRef?.current?.focus();
@@ -79,6 +90,7 @@ export default function MCPServerDialog({
           selection={
             <Button
               onClick={handleDelete}
+              disabled={isDeleting}
               variant="destructive"
               aria-live="polite"
               aria-label={isDeleting ? localize('com_ui_deleting') : localize('com_ui_delete')}
@@ -142,17 +154,22 @@ export default function MCPServerDialog({
           }
           leftButtons={
             isEditMode ? (
-              <Button
-                variant="destructive-soft"
-                size="icon"
-                aria-label={localize('com_ui_delete_mcp_server_name', {
-                  0: server?.config?.title || server?.serverName || '',
-                })}
-                onClick={() => setShowDeleteConfirm(true)}
-                disabled={isSubmitting || isDeleting}
-              >
-                <TrashIcon aria-hidden="true" />
-              </Button>
+              <TooltipAnchor
+                description={localize('com_ui_delete_mcp_server')}
+                render={
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    aria-label={localize('com_ui_delete_mcp_server_name', {
+                      0: server?.config?.title || server?.serverName || '',
+                    })}
+                    onClick={() => setShowDeleteConfirm(true)}
+                    disabled={isSubmitting || isDeleting}
+                  >
+                    <TrashIcon aria-hidden="true" />
+                  </Button>
+                }
+              />
             ) : null
           }
           buttons={
@@ -160,7 +177,7 @@ export default function MCPServerDialog({
               type="button"
               variant={isEditMode ? 'default' : 'submit'}
               onClick={onSubmit}
-              disabled={isSubmitting || !formHook.filled}
+              disabled={isSubmitting || isDeleting || !formHook.filled}
               aria-live="polite"
               aria-label={
                 isSubmitting
