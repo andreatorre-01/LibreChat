@@ -486,6 +486,8 @@ DialogOverlay.displayName = DialogPrimitive.Overlay.displayName;
 
 type DialogContentProps = React.ComponentPropsWithoutRef<typeof DialogPrimitive.Content> & {
   showCloseButton?: boolean;
+  /** A full-screen sheet on phones, retaining the usual dialog frame from md up. */
+  fullScreenOnMobile?: boolean;
   disableScroll?: boolean;
   overlayClassName?: string;
   /**
@@ -514,6 +516,7 @@ export const DIALOG_SURFACE_CLASSES: string = cn(
 const DialogContent: React.ForwardRefExoticComponent<
   Omit<DialogPrimitive.DialogContentProps & React.RefAttributes<HTMLDivElement>, 'ref'> & {
     showCloseButton?: boolean;
+    fullScreenOnMobile?: boolean;
     disableScroll?: boolean;
     overlayClassName?: string;
     bare?: boolean;
@@ -526,6 +529,7 @@ const DialogContent: React.ForwardRefExoticComponent<
       className,
       overlayClassName,
       showCloseButton = true,
+      fullScreenOnMobile = false,
       bare = false,
       forceMount,
       focusOutline,
@@ -564,6 +568,8 @@ const DialogContent: React.ForwardRefExoticComponent<
           className={cn(
             'text-text-primary fixed',
             !bare && DIALOG_SURFACE_CLASSES,
+            fullScreenOnMobile &&
+              'max-md:h-dvh max-md:max-h-dvh max-md:w-full max-md:max-w-none max-md:rounded-none',
             focusOutlineVariants({ focusOutline }),
             className,
           )}
