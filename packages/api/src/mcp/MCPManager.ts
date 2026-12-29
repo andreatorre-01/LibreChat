@@ -1135,7 +1135,7 @@ export class MCPManager extends UserConnectionManager {
       if (requestScopedConnections) {
         const poolKey = getMCPUserConnectionPoolKey(userId, serverName, profile);
         const keyedKey =
-          !config.agentKey && options?.agentId
+          requestScopedConnections.connections.size > 0 && !config.agentKey && options?.agentId
             ? getMCPAgentConnectionKey(
                 poolKey,
                 {
