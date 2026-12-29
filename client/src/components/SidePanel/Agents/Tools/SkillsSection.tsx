@@ -283,6 +283,7 @@ export default function SkillsSection({ items, onInfo, onRemove, onAdd, resetKey
             )}
             {bodyMode !== SkillsScope.all && (
               <List
+                minRows={1}
                 items={items}
                 resetKey={resetKey}
                 getKey={(item) => item.id}
