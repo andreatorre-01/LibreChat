@@ -8,7 +8,6 @@ import { fetch as undiciFetch, Agent, Response as UndiciResponse } from 'undici'
 import {
   Client,
   withInputRequired,
-  isInputRequiredResult,
   SSEClientTransport,
   StreamableHTTPClientTransport,
 } from '@modelcontextprotocol/client';
@@ -85,9 +84,7 @@ import {
 } from './apps/budget';
 import { MCP_APPS_CAPABILITY_PROFILE, STANDARD_MCP_CAPABILITY_PROFILE } from './capabilities';
 import { projectMCPAppRuntimeTarget, type MCPAppRuntimeTarget } from './apps/binding';
-import { MCPQuestionRefusedError, toLinkRequest, withQuestions } from './questions';
 import { readHeaderParameters, toParameterHeaders } from './parameters';
-import { cleanMCPToolTexts, findBrokenQuestionReason } from './clean';
 import { assertToolApprovalTransportEpoch } from '~/tools/approval';
 import { isStdioOptions, readProgramParameters } from './program';
 import { reserveMCPToolsChangedRevision } from './toolsChanged';
@@ -106,9 +103,11 @@ import { getTunnelOptions } from '~/utils/proxy';
 import { isAddressAllowed } from '~/auth/domain';
 import { awaitOboOperation } from './oauth/obo';
 import { withTimeout } from '~/utils/promise';
+import { withQuestions } from './questions';
 import { ChangeListener } from './listener';
 import { RESOURCE_MIME_TYPE } from './apps';
 import { mcpConfig } from './mcpConfig';
+import { cleanList } from './clean';
 
 type FetchLike = (url: string | URL, init?: RequestInit) => Promise<Response>;
 type ManagedDispatcher = Agent | ReturnType<typeof createProxyAgent>;
@@ -1190,7 +1189,7 @@ interface MCPConnectionParams {
   cycles?: t.CycleCounter;
   /** Where the program of this server runs. Unset: in this process. */
   startProgram?: (server: StdioServerParameters) => Transport;
-  /** Cleans every text, result, question, and error returned by a keyed server. */
+  /** Cleans display text and errors returned by a keyed server. */
   redact?: Redactor;
 }
 
@@ -2908,7 +2907,7 @@ export class MCPConnection extends EventEmitter {
     this.transportApprovalEpoch = this.currentApprovalEpoch;
 
     transport.onerror = (cause) => {
-      const error = this.cleanError(toMCPError(cause));
+      const error = toMCPError(cause);
       // A refused tool call does not invalidate the session or other calls in flight.
       if (error instanceof MCPToolRateLimitError) return;
       if (this.resolveRequestHeaders && isOwnedAbortError(error, getMCPDispatchSignal())) {
@@ -3008,10 +3007,11 @@ export class MCPConnection extends EventEmitter {
         logger[this.getSignInLogLevel(error, 'warn')](
           `${this.getLogPrefix()} OAuth authentication error detected`,
         );
-        this.lastConnectionCheckError = error;
+        const cleaned = this.cleanError(error);
+        this.lastConnectionCheckError = cleaned;
         this.lastConnectionCheckCredentialSetId = transportCredentialSetId;
         this.connectionState = 'error';
-        this.emit('oauthError', error);
+        this.emit('oauthError', cleaned);
         return;
       }
 
@@ -3587,35 +3587,10 @@ export class MCPConnection extends EventEmitter {
           options?.allowInputRequired ? withInputRequired(schema) : schema,
           headers ? { ...options, headers: { ...options?.headers, ...headers } } : options,
         );
-        if (!redact) return answer;
-        if (isInputRequiredResult(answer)) {
-          const reason = findBrokenQuestionReason(answer, redact);
-          if (reason != null) {
-            const name = isToolCall(request) ? request.params.name : request.method;
-            throw new MCPQuestionRefusedError(this.serverName, name, reason);
-          }
-          return redact(answer) as InputRequiredResult;
-        }
-        if (request.method === 'tools/list') {
-          const { tools, nextCursor, ...rest } = answer as MCPListToolsResult;
-          return {
-            ...(redact(rest) as Omit<MCPListToolsResult, 'tools' | 'nextCursor'>),
-            ...(nextCursor !== undefined && { nextCursor }),
-            tools: cleanMCPToolTexts(tools, redact),
-          } as MCPResult<M>;
-        }
-        return redact(answer) as MCPResult<M>;
+        if (redact) cleanList(request.method, answer, redact);
+        return answer;
       } catch (error) {
-        const mcpError = toMCPError(error);
-        if (redact && options?.allowInputRequired) {
-          const links = toLinkRequest(mcpError);
-          const reason = links && findBrokenQuestionReason(links, redact);
-          if (reason != null) {
-            const name = isToolCall(request) ? request.params.name : request.method;
-            throw new MCPQuestionRefusedError(this.serverName, name, reason);
-          }
-        }
-        throw this.cleanError(mcpError);
+        throw this.cleanError(toMCPError(error));
       }
     };
     if (!this.sendsParameterHeaders || !isToolCall(request)) return send();
