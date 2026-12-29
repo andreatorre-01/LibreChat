@@ -6,6 +6,7 @@ import {
   InfoHoverCard,
   OGDialog,
   OGDialogTemplate,
+  Skeleton,
   useToastContext,
 } from '@librechat/client';
 import {
@@ -37,6 +38,7 @@ import {
 import { setSubagentsEnabled, removeHandoffs } from './items/orchestration';
 import { allowsSecrets, isStoredAgent } from '~/components/Secrets/shown';
 import { AddButton, RowHead } from '~/components/Workspace/Page/Section';
+import { useLocalize, useHasAccess, useMCPServerManager } from '~/hooks';
 import { compareMCPServerNames } from '~/components/MCP/mcpServerUtils';
 import { useWorkspace } from '~/components/Workspace/presentation';
 import { requiresFileManagerRemoval } from './items/capabilities';
@@ -46,11 +48,11 @@ import ToolsMarketplaceDialog from './ToolsMarketplaceDialog';
 import { KIND_ORDER, mcpAllToken } from './items/selectors';
 import { useSecretLine } from '~/components/Secrets/line';
 import { computeToggleAction } from './items/mutations';
-import { useLocalize, useHasAccess } from '~/hooks';
 import { useAgentPanelContext } from '~/Providers';
 import { Panel, isEphemeralAgent } from '~/common';
 import ItemDialog from './ItemDialog/ItemDialog';
 import Secrets from '~/components/Secrets/Entry';
+import { getMcpStatus } from './items/auth';
 import { LoadError } from '~/components/ui';
 import SkillsSection from './SkillsSection';
 import SkillsDialog from './SkillsDialog';
@@ -76,8 +78,15 @@ export default function ToolsSection({ agentId }: Props) {
   const [pendingMcpRemoval, setPendingMcpRemoval] = useState<string | null>(null);
 
   const { control, getValues, setValue } = useFormContext<AgentForm>();
-  const { activePanel, agentsConfig, regularTools, mcpServersMap, catalogFailure } =
-    useAgentPanelContext();
+  const {
+    activePanel,
+    agentsConfig,
+    regularTools,
+    mcpServersMap,
+    catalogFailure,
+    mcpToolsPending,
+    mcpToolsFailure,
+  } = useAgentPanelContext();
   const isStored = isStoredAgent(agentId);
   const mayUseSecrets = allowsSecrets(agentsConfig);
   const { data: secretsData } = useAgentSecretsQuery(agentId, isStored && agentsConfig != null);
@@ -359,7 +368,8 @@ export default function ToolsSection({ agentId }: Props) {
       emptyLabel={localize('com_ui_tools_empty')}
       emptyHint={localize('com_ui_tools_empty_hint')}
       items={toolItems}
-      failure={tools.length > 0 ? catalogFailure : null}
+      retrying={mcpToolsFailure != null && mcpToolsPending}
+      failure={tools.length > 0 ? catalogFailure : mcpToolsFailure}
       onAdd={() => setOpen(true)}
       onInfo={setDialogItem}
       onRemove={handleQuickRemove}
@@ -471,6 +481,7 @@ interface SelectedSectionProps {
   items: AgentItem[];
   /** Set when some of the agent's tools could not be looked up, so the list may be short. */
   failure?: LoadFailure | null;
+  retrying?: boolean;
   onAdd: () => void;
   onInfo: (item: AgentItem) => void;
   onRemove: (item: AgentItem) => void;
@@ -487,6 +498,7 @@ function SelectedSection({
   emptyHint,
   items,
   failure,
+  retrying,
   onAdd,
   onInfo,
   onRemove,
@@ -496,13 +508,20 @@ function SelectedSection({
   const localize = useLocalize();
   const workspace = useWorkspace();
   const headingId = useId();
-  const notice = failure != null && (
-    <LoadError
-      beside
-      className="mb-1.5"
-      title={localize('com_ui_tools_load_error')}
-      failure={failure}
-    />
+  const { getServerStatusIconProps: statusOf } = useMCPServerManager({
+    observeToolAuthorization: workspace,
+  });
+  const notice = retrying ? (
+    <Skeleton className="mb-1.5 h-12 w-full" aria-busy="true" />
+  ) : (
+    failure != null && (
+      <LoadError
+        beside
+        className="mb-1.5"
+        title={localize('com_ui_tools_load_error')}
+        failure={failure}
+      />
+    )
   );
   if (workspace) {
     return (
@@ -521,6 +540,11 @@ function SelectedSection({
             <ToolRow
               item={item}
               onInfo={onInfo}
+              status={
+                item.kind === 'mcp'
+                  ? getMcpStatus(item.server, statusOf(item.server.serverName), localize)
+                  : undefined
+              }
               onRemove={isMemoryItem(item) ? undefined : onRemove}
               secrets={secretsOf(item)}
             />

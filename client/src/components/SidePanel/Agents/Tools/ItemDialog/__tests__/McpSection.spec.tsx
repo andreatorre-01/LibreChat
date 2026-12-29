@@ -1,18 +1,35 @@
 import '@testing-library/jest-dom/extend-expect';
 import { Button as MockButton } from '@librechat/client';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { PermissionBits, Permissions } from 'librechat-data-provider';
+import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import type { ReactNode } from 'react';
+import type { LoadFailure } from '~/hooks/useLoadFailure';
 import type { McpItem } from '../../items/types';
-import McpSection from '../sections/McpSection';
+import AddMcpServerDialog from '../AddMcpServerDialog';
+import useKnownTools from '~/hooks/MCP/useKnownTools';
+import Section from '../sections/McpSection';
 
+function McpSection(props: { agentId: string; item: McpItem }) {
+  return <Section {...props} onClose={jest.fn()} />;
+}
+
+let mockCanCreate = false;
+let mockCanUse = true;
+const mockApproval = jest.fn();
+let mockServerAccess = PermissionBits.VIEW;
 const mockSetValue = jest.fn();
 const mockGetValues = jest.fn((): string[] => []);
 const mockGetToolOptions = jest.fn((): Record<string, object> | undefined => undefined);
 const mockMcpServersMap = jest.fn((): Map<string, object> => new Map());
 let mockMcpToolsLoading = false;
+let mockMcpToolsPending = false;
+let mockMcpToolsFailure: LoadFailure | undefined;
+let mockDirectory: Record<string, object> | undefined;
+let mockKnownTools: ReturnType<typeof useKnownTools> | undefined;
 const mockGetServerStatusIconProps = jest.fn((): object | null => null);
 const mockInitializeServer = jest.fn();
 const mockCancelOAuth = jest.fn();
+const mockFailure = jest.fn();
 const mockIsConnectionDeferred = jest.fn((): boolean => false);
 const mockToggleIntentAll = jest.fn();
 const mockIsToolProgrammaticOnly = jest.fn((_toolId: string): boolean => false);
@@ -31,6 +48,16 @@ const mockLocalize = jest.fn((key: string) => key);
 const mockMCPRefresh = jest.fn();
 
 jest.mock('~/components/MCP/ServerIcon', () => () => null);
+jest.mock(
+  '~/components/SidePanel/MCPBuilder/MCPServerDialog',
+  () =>
+    ({ open, onDelete }: { open: boolean; onDelete?: () => void }) =>
+      open ? (
+        <div role="dialog">
+          <MockButton onClick={onDelete}>{mockLocalize('Deleted')}</MockButton>
+        </div>
+      ) : null,
+);
 jest.mock('~/components/MCP/Revoke', () => () => null);
 jest.mock(
   '~/components/Workspace/Page/More',
@@ -79,22 +106,37 @@ const mockCodeInterpreterSelected = jest.fn((): boolean => false);
 jest.mock('~/Providers', () => ({
   useAgentPanelContext: () => ({
     mcpServersMap: mockMcpServersMap(),
+    knownTools: mockKnownTools,
     mcpToolsLoading: mockMcpToolsLoading,
+    mcpToolsPending: mockMcpToolsPending,
+    mcpToolsFailure: mockMcpToolsFailure,
+    availableMCPServersMap: mockDirectory,
   }),
 }));
 
 jest.mock('~/components/ui', () => ({
+  LoadError: jest.requireActual('~/components/ui/LoadError').default,
   Collapse: ({ open, children }: { open: boolean; children: ReactNode }) =>
     open ? children : null,
 }));
 
 jest.mock('~/hooks', () => ({
   useLocalize: () => mockLocalize,
+  useHasAccess: ({ permission }: { permission: Permissions }) =>
+    permission === Permissions.USE ? mockCanUse : mockCanCreate,
   useCopyToClipboard: () => jest.fn(),
   useAgentCapabilities: () => mockCapabilities,
-  useGetAgentsConfig: () => ({ agentsConfig: { capabilities: [] } }),
+  useGetAgentsConfig: () => ({
+    agentsConfig: {
+      capabilities: [],
+      toolApproval: { agentModes: true, enabled: true, mode: 'bypass', deny: ['mcp:srv:b'] },
+    },
+  }),
   useMCPServerManager: () => ({
-    availableMCPServers: [{ serverName: 'srv', dbId: 'orchard' }],
+    availableMCPServers: [
+      { serverName: 'srv', dbId: 'orchard', effectivePermissions: mockServerAccess },
+    ],
+    getFailure: mockFailure,
     getServerStatusIconProps: mockGetServerStatusIconProps,
     getConfigDialogProps: () => null,
     initializeServer: mockInitializeServer,
@@ -117,6 +159,7 @@ jest.mock('~/hooks', () => ({
     areAllToolsProgrammatic: mockAreAllToolsProgrammatic,
     areAllToolsBackground: mockAreAllToolsBackground,
     areAllToolsIntent: () => false,
+    setToolApprovalMode: mockApproval,
     toggleDeferAll: jest.fn(),
     toggleProgrammaticAll: jest.fn(),
     toggleBackgroundAll: jest.fn(),
@@ -124,10 +167,15 @@ jest.mock('~/hooks', () => ({
   }),
 }));
 
-jest.mock('../../../ApprovalOption', () => ({
-  __esModule: true,
-  default: () => null,
-}));
+jest.mock(
+  '../../../ApprovalOption',
+  () =>
+    ({ onChange, disabled }: { onChange: (mode: string) => void; disabled: boolean }) => (
+      <MockButton disabled={disabled} onClick={() => onChange('allow')}>
+        {mockLocalize('Allow')}
+      </MockButton>
+    ),
+);
 
 jest.mock('../../../MCPToolItem', () => ({
   __esModule: true,
@@ -170,22 +218,9 @@ jest.mock('@librechat/client', () => {
     OGDialogTitle: 'h2',
     OGDialogDescription: 'p',
     InfoHoverCard: ({ children }: { children: ReactNode }) => <span>{children}</span>,
-    Radio: ({
-      options,
-      onChange,
-    }: {
-      options: { value: string; label: string }[];
-      onChange: (value: string) => void;
-    }) =>
-      options.map(({ value, label }) => (
-        <label key={value}>
-          <input type="radio" name="filter" onChange={() => onChange(value)} />
-          {label}
-        </label>
-      )),
-    FilterInput: ({ value, onChange }: React.InputHTMLAttributes<HTMLInputElement>) => (
-      <input value={value} onChange={onChange} />
-    ),
+    Radio: jest.requireActual('@librechat/client').Radio,
+    Alert: jest.requireActual('@librechat/client').Alert,
+    FilterInput: jest.requireActual('@librechat/client').FilterInput,
     TooltipAnchor: ({ render }: { render: React.ReactElement }) => render,
     Spinner: ({ className }: { className?: string }) => React.createElement('span', { className }),
     Button: ({
@@ -236,9 +271,13 @@ describe('McpSection', () => {
   beforeEach(() => {
     mockSetValue.mockReset();
     mockGetValues.mockReset();
+    mockCanCreate = false;
+    mockCanUse = true;
+    mockServerAccess = PermissionBits.VIEW;
     mockGetValues.mockReturnValue([]);
     mockInitializeServer.mockReset();
     mockCancelOAuth.mockReset();
+    mockFailure.mockReset();
     mockIsConnectionDeferred.mockReset();
     mockIsConnectionDeferred.mockReturnValue(false);
     mockToggleIntentAll.mockClear();
@@ -253,6 +292,10 @@ describe('McpSection', () => {
     mockMcpServersMap.mockReset();
     mockMcpServersMap.mockReturnValue(new Map());
     mockMcpToolsLoading = false;
+    mockMcpToolsPending = false;
+    mockMcpToolsFailure = undefined;
+    mockDirectory = undefined;
+    mockKnownTools = undefined;
     mockGetServerStatusIconProps.mockReset();
     mockGetServerStatusIconProps.mockReturnValue(null);
     mockLocalize.mockClear();
@@ -345,6 +388,53 @@ describe('McpSection', () => {
     );
   });
 
+  test('creation needs role access, and editing also needs permission on this server', () => {
+    const view = () => (
+      <>
+        <AddMcpServerDialog open onOpenChange={jest.fn()} />
+        <McpSection agentId="agent_1" item={item} />
+      </>
+    );
+    mockServerAccess = PermissionBits.EDIT;
+    const { rerender } = render(view());
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(screen.queryByText('com_ui_edit_mcp_server')).not.toBeInTheDocument();
+    mockCanCreate = true;
+    mockCanUse = false;
+    rerender(view());
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(screen.queryByText('com_ui_edit_mcp_server')).not.toBeInTheDocument();
+    mockCanUse = true;
+    mockServerAccess = PermissionBits.VIEW;
+    rerender(view());
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    expect(screen.queryByText('com_ui_edit_mcp_server')).not.toBeInTheDocument();
+    mockServerAccess = PermissionBits.EDIT;
+    rerender(view());
+    fireEvent.click(screen.getByText('com_ui_edit_mcp_server'));
+    expect(screen.getAllByRole('dialog')).toHaveLength(2);
+  });
+
+  test.each(['missing', 'denied', 'unconfigured'])(
+    'only allows removal when the server is %s',
+    (reason) => {
+      const saved = ['sys__server__sys_mcp_srv', 'other'];
+      mockGetValues.mockReturnValue(saved);
+      const { rerender } = render(<McpSection agentId="agent_1" item={item} />);
+      if (reason === 'missing') mockDirectory = {};
+      if (reason === 'denied') mockCanUse = false;
+      if (reason === 'unconfigured')
+        mockMcpServersMap.mockReturnValue(
+          new Map([['srv', { ...item.server, isConfigured: false }]]),
+        );
+      rerender(<McpSection agentId="agent_1" item={item} />);
+      expect(screen.queryByText('com_nav_mcp_connect')).not.toBeInTheDocument();
+      expect(screen.queryByText('A')).not.toBeInTheDocument();
+      fireEvent.click(screen.getByText('com_ui_remove'));
+      expect(mockSetValue).toHaveBeenCalledWith('tools', ['other'], { shouldDirty: true });
+    },
+  );
+
   test('a database ID alone offers no contact, and a real address opens only by request', () => {
     const server = { ...item.server, dbId: 'orchard' };
     const { rerender } = render(<McpSection agentId="agent_1" item={{ ...item, server }} />);
@@ -388,21 +478,140 @@ describe('McpSection', () => {
     expect(screen.queryByText('A')).not.toBeInTheDocument();
   });
 
-  test('distinguishes an expired sign-in from initial setup and keeps the selected subset on retry', () => {
-    mockGetValues.mockReturnValue(['mcp:srv:a']);
+  test('keeps the last disconnected catalog and its partial selection across an empty refresh', () => {
+    const saved = ['sys__server__sys_mcp_srv', 'mcp:srv:a'];
+    mockGetValues.mockReturnValue(saved);
+    const { result, rerender } = renderHook(
+      (server) =>
+        useKnownTools(
+          new Map([['srv', server]]),
+          {
+            srv: { serverName: 'srv', type: 'http', url: 'https://example.com' },
+          },
+          undefined,
+          'owner',
+        ),
+      { initialProps: item.server },
+    );
+    const empty = { ...item.server, tools: [], isConnected: false };
+    rerender(empty);
+    mockKnownTools = result.current;
+    mockMcpServersMap.mockReturnValue(new Map([['srv', empty]]));
+    render(<McpSection agentId="agent_1" item={{ ...item, server: empty }} />);
+    expect(screen.getByTestId('tool-mcp:srv:a')).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByTestId('tool-mcp:srv:b')).toHaveAttribute('aria-pressed', 'false');
+    expect(mockSetValue).not.toHaveBeenCalled();
+  });
+
+  test.each(['configuration', 'authorization'])(
+    'forgets offline tools after a change to %s',
+    (change) => {
+      const { result, rerender } = renderHook(
+        (offline: boolean) =>
+          useKnownTools(
+            new Map([
+              ['srv', offline ? { ...item.server, tools: [], isConnected: false } : item.server],
+            ]),
+            {
+              srv: {
+                serverName: 'srv',
+                type: 'http',
+                url: '',
+                updatedAt: offline && change === 'configuration' ? 2 : 1,
+              },
+            },
+            offline && change === 'authorization'
+              ? {
+                  srv: {
+                    connectionState: 'disconnected',
+                    requiresOAuth: true,
+                    authorizationState: 'error',
+                  },
+                }
+              : undefined,
+            'owner',
+          ),
+        { initialProps: false },
+      );
+      expect(result.current('srv')).toEqual(item.server.tools);
+      rerender(true);
+      expect(result.current('srv')).toBeUndefined();
+    },
+  );
+
+  test('a changed server definition hides the old live rows until its catalog refreshes', () => {
+    const { result, rerender } = renderHook(
+      ({ updatedAt, revision, server }) =>
+        useKnownTools(
+          new Map([['srv', server]]),
+          { srv: { serverName: 'srv', type: 'http', url: '', updatedAt } },
+          undefined,
+          'owner',
+          undefined,
+          revision,
+        ),
+      { initialProps: { updatedAt: 1, revision: 1, server: item.server } },
+    );
+    rerender({ updatedAt: 2, revision: 1, server: item.server });
+    mockKnownTools = result.current;
+    const dialog = render(<McpSection agentId="agent_1" item={item} />);
+    expect(screen.queryByText('A')).not.toBeInTheDocument();
+    rerender({ updatedAt: 2, revision: 2, server: item.server });
+    mockKnownTools = result.current;
+    dialog.rerender(<McpSection agentId="agent_1" item={item} />);
+    expect(screen.getByText('A')).toBeVisible();
+
+    const empty = { ...item.server, tools: [], isConnected: false };
+    mockGetValues.mockReturnValue(['sys__server__sys_mcp_srv', 'sys__all__sys_mcp_srv']);
+    mockMcpServersMap.mockReturnValue(new Map([['srv', empty]]));
+    rerender({ updatedAt: 2, revision: 3, server: empty });
+    rerender({ updatedAt: 3, revision: 3, server: empty });
+    mockKnownTools = result.current;
+    dialog.rerender(<McpSection agentId="agent_1" item={item} />);
+    expect(screen.queryByLabelText('com_ui_tools_mcp_include_runtime')).not.toBeInTheDocument();
+    rerender({ updatedAt: 3, revision: 4, server: empty });
+    mockKnownTools = result.current;
+    dialog.rerender(<McpSection agentId="agent_1" item={item} />);
+    expect(screen.getByLabelText('com_ui_tools_mcp_include_runtime')).toBeChecked();
+  });
+
+  test('keeps a removed tool in the draft when reconnecting fails', async () => {
+    mockGetValues.mockReturnValue(['pick_mcp_srv']);
+    mockMcpServersMap.mockReturnValue(new Map([['srv', { ...item.server, tools: [] }]]));
     const status = { connectionState: 'disconnected', requiresOAuth: true, signInEnded: true };
     mockGetServerStatusIconProps.mockReturnValue({
       serverStatus: status,
       view: { state: 'needs_authorization', canUse: false, observation: status },
     });
-    const { rerender } = render(<McpSection agentId="agent_1" item={item} />);
+    render(<McpSection agentId="agent_1" item={item} />);
     expect(screen.getByRole('status')).toHaveTextContent('com_ui_mcp_status_expired');
-    mockInitializeServer.mockResolvedValue({ success: true });
-    fireEvent.click(screen.getByRole('button', { name: 'com_nav_mcp_reconnect' }));
-    mockGetServerStatusIconProps.mockReturnValue({ view: { state: 'succeeded', canUse: true } });
-    rerender(<McpSection agentId="agent_1" item={item} />);
-    expect(screen.getByRole('status')).toHaveTextContent('com_nav_mcp_status_connected');
+    const retry = screen.getByRole('button', { name: 'com_nav_mcp_reconnect' });
+    mockInitializeServer.mockResolvedValueOnce({ success: false });
+    await act(async () => {
+      fireEvent.click(retry);
+    });
     expect(mockSetValue).not.toHaveBeenCalled();
+  });
+
+  test('bulk approval leaves administrator-controlled tools alone', () => {
+    mockGetValues.mockReturnValue(['mcp:srv:a', 'mcp:srv:b']);
+    render(<McpSection agentId="agent_1" item={item} />);
+    fireEvent.click(screen.getByText('Allow'));
+    expect(mockApproval).toHaveBeenCalledWith(['mcp:srv:a'], 'allow');
+  });
+
+  test('only a successful server deletion removes its tools and options', () => {
+    mockCanCreate = true;
+    mockServerAccess = PermissionBits.EDIT | PermissionBits.DELETE;
+    mockGetValues.mockReturnValue(['sys__server__sys_mcp_srv', 'pick_mcp_srv', 'pick_mcp_other']);
+    const other = { pick_mcp_other: { defer_loading: true } };
+    mockGetToolOptions.mockReturnValue({ pick_mcp_srv: {}, ...other });
+    render(<McpSection agentId="agent_1" item={item} />);
+    fireEvent.click(screen.getByText('com_ui_edit_mcp_server'));
+    expect(mockSetValue).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText('Deleted'));
+    expect(mockSetValue).toHaveBeenCalledWith('tools', ['pick_mcp_other'], { shouldDirty: true });
+    expect(mockSetValue).toHaveBeenCalledWith('tool_options', other, { shouldDirty: true });
   });
 
   test('names the state when another manager reports a connecting server', () => {
@@ -541,6 +750,74 @@ describe('McpSection', () => {
     );
   });
 
+  test('waits for the refreshed tools instead of attaching a wildcard while cached rows remain', async () => {
+    const empty = { ...item.server, tools: [], isReadyForAgent: false };
+    mockKnownTools = () => item.server.tools;
+    mockMcpServersMap.mockReturnValue(new Map([['srv', empty]]));
+    mockInitializeServer.mockResolvedValue({ success: true });
+    const { rerender } = render(<McpSection agentId="agent_1" item={item} />);
+    fireEvent.click(screen.getByText('com_nav_mcp_connect'));
+    mockMcpToolsPending = true;
+    mockMcpServersMap.mockReturnValue(new Map([['srv', { ...empty, isReadyForAgent: true }]]));
+    rerender(<McpSection agentId="agent_1" item={item} />);
+    expect(mockSetValue).not.toHaveBeenCalled();
+    mockMcpToolsPending = false;
+    mockMcpServersMap.mockReturnValue(
+      new Map([
+        ['srv', { ...item.server, tools: item.server.tools.slice(1), isReadyForAgent: true }],
+      ]),
+    );
+    rerender(<McpSection agentId="agent_1" item={item} />);
+    await waitFor(() =>
+      expect(mockSetValue).toHaveBeenCalledWith(
+        'tools',
+        ['sys__server__sys_mcp_srv', 'mcp:srv:b'],
+        { shouldDirty: true },
+      ),
+    );
+  });
+
+  test.each(['first load', 'changed definition'])(
+    'retries a failed catalog after %s without selecting tools before success',
+    async (stage) => {
+      const empty = { ...item.server, tools: [], isReadyForAgent: false };
+      mockMcpServersMap.mockReturnValue(new Map([['srv', empty]]));
+      mockInitializeServer.mockResolvedValue({ success: true });
+      const { rerender } = render(<McpSection agentId="agent_1" item={item} />);
+      fireEvent.click(screen.getByText('com_nav_mcp_connect'));
+      mockKnownTools = () => (stage === 'changed definition' ? null : undefined);
+      mockMcpServersMap.mockReturnValue(new Map([['srv', { ...empty, isReadyForAgent: true }]]));
+      mockMcpToolsFailure = {
+        error: new Error('offline'),
+        isRetrying: false,
+        retry: () => {
+          mockMcpToolsPending = true;
+        },
+      };
+      rerender(<McpSection agentId="agent_1" item={item} />);
+      expect(screen.getByText('com_ui_tools_load_error')).toBeVisible();
+      expect(screen.queryByText('com_ui_tools_mcp_no_tools')).not.toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
+      rerender(<McpSection agentId="agent_1" item={item} />);
+      expect(screen.queryByText('com_ui_tools_load_error')).not.toBeInTheDocument();
+      expect(mockSetValue).not.toHaveBeenCalled();
+      mockMcpToolsFailure = undefined;
+      mockMcpToolsPending = false;
+      mockKnownTools = undefined;
+      mockMcpServersMap.mockReturnValue(
+        new Map([['srv', { ...item.server, isReadyForAgent: true }]]),
+      );
+      rerender(<McpSection agentId="agent_1" item={item} />);
+      await waitFor(() =>
+        expect(mockSetValue).toHaveBeenCalledWith(
+          'tools',
+          ['sys__server__sys_mcp_srv', 'mcp:srv:a', 'mcp:srv:b'],
+          { shouldDirty: true },
+        ),
+      );
+    },
+  );
+
   test('opens the sign-in step only when initialize reports oauthRequired', async () => {
     mockInitializeServer.mockResolvedValue({
       success: true,
@@ -638,8 +915,10 @@ describe('McpSection', () => {
     rerender(<McpSection agentId="agent_1" item={item} />);
     fireEvent.click(screen.getByRole('button', { name: 'com_ui_cancel' }));
 
+    mockFailure.mockReturnValue('cancelled');
     mockGetServerStatusIconProps.mockReturnValue({ view: { state: 'connected', canUse: true } });
     rerender(<McpSection agentId="agent_1" item={item} />);
+    expect(screen.getByText('com_ui_mcp_sign_in_cancelled')).toBeInTheDocument();
     mockGetServerStatusIconProps.mockReturnValue(null);
     mockInitializeServer.mockResolvedValue({
       success: true,
@@ -647,8 +926,11 @@ describe('McpSection', () => {
       oauthUrl: 'https://oauth.example/second',
     });
     rerender(<McpSection agentId="agent_1" item={item} />);
+    expect(screen.getByText('com_ui_mcp_sign_in_cancelled')).toBeInTheDocument();
+    mockFailure.mockReturnValue(null);
     fireEvent.click(screen.getByRole('button', { name: 'com_nav_mcp_connect' }));
     expect(await screen.findByTestId('sign-in-dialog')).toBeInTheDocument();
+    expect(screen.queryByText('com_ui_mcp_sign_in_cancelled')).not.toBeInTheDocument();
   });
 
   test('shows empty hint when the server exposes no tools', () => {
@@ -681,7 +963,7 @@ describe('McpSection', () => {
       expect(screen.getByText('com_ui_tools_mcp_runtime_tools_available')).toBeInTheDocument();
       expect(mockSetValue).not.toHaveBeenCalled();
 
-      fireEvent.click(screen.getByLabelText('com_ui_tools_mcp_select_all'));
+      fireEvent.click(screen.getByLabelText('com_ui_tools_mcp_include_runtime'));
       expect(mockSetValue).toHaveBeenCalledWith(
         'tools',
         ['sys__server__sys_mcp_srv', 'sys__all__sys_mcp_srv'],
@@ -714,7 +996,7 @@ describe('McpSection', () => {
       render(<McpSection agentId="agent_1" item={runtimeItem} />);
 
       expect(screen.getByText('com_ui_tools_mcp_runtime_tools')).toBeInTheDocument();
-      fireEvent.click(screen.getByLabelText('com_ui_tools_mcp_deselect_all'));
+      fireEvent.click(screen.getByLabelText('com_ui_tools_mcp_include_runtime'));
       expect(mockSetValue).toHaveBeenCalledWith('tools', ['dalle'], { shouldDirty: true });
     },
   );
@@ -779,6 +1061,8 @@ describe('McpSection', () => {
     expect(mockSetValue).not.toHaveBeenCalled();
 
     mockMcpToolsLoading = false;
+    mockMcpToolsPending = false;
+    mockDirectory = undefined;
     rerender(<McpSection agentId="agent_1" item={empty} />);
     await waitFor(() =>
       expect(mockSetValue).toHaveBeenCalledWith(
