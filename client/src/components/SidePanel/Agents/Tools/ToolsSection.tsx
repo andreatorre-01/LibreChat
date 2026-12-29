@@ -389,7 +389,10 @@ export default function ToolsSection({ agentId }: Props) {
   const skillsSection = showSkills && (
     <SkillsSection
       items={skillItems}
-      onAdd={() => setSkillsOpen(true)}
+      onAdd={(event) => {
+        opener.current = event.currentTarget;
+        setSkillsOpen(true);
+      }}
       onInfo={setDialogItem}
       onRemove={handleQuickRemove}
       resetKey={agentId}
@@ -428,7 +431,12 @@ export default function ToolsSection({ agentId }: Props) {
         />
       )}
       {skillsOpen && (
-        <SkillsDialog open={skillsOpen} onOpenChange={setSkillsOpen} agentId={agentId} />
+        <SkillsDialog
+          triggerRef={opener}
+          open={skillsOpen}
+          onOpenChange={setSkillsOpen}
+          agentId={agentId}
+        />
       )}
       <ItemDialog item={dialogItem} agentId={agentId} onClose={() => setDialogItem(null)} />
       <OGDialog
