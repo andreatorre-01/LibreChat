@@ -312,7 +312,11 @@ export default function Row({
       </Button>
       <span className="me-2 flex max-w-40 shrink-0 items-center gap-1">
         <span id={statusId} className="truncate text-xs">
-          {scheduled && item.finished !== true && <span className="sr-only">{state} </span>}
+          {scheduled &&
+            item.finished !== true &&
+            (item.enabled || item.note == null || item.attention != null) && (
+              <span className="sr-only">{state} </span>
+            )}
           {renderStatus()}
         </span>
         {canWrite && item.schedule != null && item.missing?.step != null && (
