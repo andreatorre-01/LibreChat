@@ -2117,7 +2117,7 @@ export class MCPManager extends UserConnectionManager {
         if (declaredConfig.agentKey && (declaredConfig.toolFilter || connectionFilter)) {
           await connection.ensureToolsListed?.(options?.signal);
         }
-        const upstreamToolName = connection.resolveToolName(toolName);
+        const upstreamToolName = connection.resolveToolName?.(toolName) ?? toolName;
         if (
           !isToolAllowed(upstreamToolName, declaredConfig.toolFilter) ||
           !isToolAllowed(upstreamToolName, connectionFilter)
